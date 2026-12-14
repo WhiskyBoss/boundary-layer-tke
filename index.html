@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>邊界層湍流 TKE 閉合 · Boundary Layer TKE</title>
+<style>
+:root{--bg:#0b1220;--card:#141e33;--card2:#1a2742;--ink:#e8eefc;--mut:#9db0d4;--acc:#ffb347;--acc2:#4fc3f7;--line:#2a3a5f}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:linear-gradient(180deg,#0b1220,#0e1830);color:var(--ink)}
+header{padding:20px 16px 8px;max-width:1180px;margin:auto}h1{margin:0;font-size:clamp(22px,4vw,34px)}h1 .en{color:var(--acc);font-size:.55em;display:block;letter-spacing:.04em}
+.sub{color:var(--mut);line-height:1.65;max-width:880px}.wrap{max-width:1180px;margin:auto;padding:12px 16px 28px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:900px){.wrap{grid-template-columns:minmax(0,1.9fr) minmax(280px,1fr)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+canvas{width:100%;height:auto;display:block;border-radius:10px;background:#081020}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}button{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:8px 14px;cursor:pointer;font-size:14px}
+button:hover{border-color:var(--acc)}button.primary{background:var(--acc);color:#231600;border-color:var(--acc);font-weight:700}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}label b{color:var(--ink);float:right}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}.stat{background:var(--card2);border-radius:10px;padding:10px}.stat .k{font-size:12px;color:var(--mut)}.stat .v{font-size:19px;font-weight:700;margin-top:2px}
+.eq{font-family:Georgia,serif;background:#0d1730;border:1px dashed var(--line);border-radius:10px;padding:10px 12px;line-height:1.7;font-size:14px;overflow-x:auto}
+.note{color:var(--mut);font-size:13px;line-height:1.7}
+footer{max-width:1180px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:12.5px;line-height:1.7}h2{font-size:17px;margin:4px 0 10px}
+.clock{font-size:30px;font-weight:800;color:var(--acc)}
+</style>
+</head>
+<body>
+<header>
+<h1>邊界層湍流 TKE 閉合<span class="en">BOUNDARY LAYER TKE — 1D COLUMN CLOSURE WITH DIURNAL CYCLE</span></h1>
+<p class="sub">一維大氣柱模式：預報位溫、水氣、風與<b>湍流動能 e</b>，以混合長度閉合計算渦流擴散。白天地面加熱使邊界層生長並捲入上方暖空氣；夜間輻射冷卻形成逆溫、湍流衰減、地表與上方氣流脫鉤（decoupling），低層噴流隨之發展。</p>
+</header>
+<div class="wrap">
+<section class="card">
+<div class="row" style="align-items:center;justify-content:space-between">
+<div><div class="clock" id="clock">06:00</div><div class="note" id="dayNote">第 1 天</div></div>
+<div class="note" id="fluxNote"></div>
+</div>
+<canvas id="cv" width="960" height="520" aria-label="垂直剖面"></canvas>
+<div class="row">
+<button id="btnRun" class="primary">⏸ 暫停</button>
+<button id="btnHour">快轉 1 小時</button>
+<button id="btnDay">快轉 24 小時</button>
+<button id="btnReset">重設</button>
+</div>
+<div class="row" id="presets">
+<button data-preset="summer">晴天夏季（06 時起）</button>
+<button data-preset="night">夜間脫鉤（18 時起）</button>
+<button data-preset="cloudy">陰天弱加熱</button>
+<button data-preset="windy">強地轉風</button>
+</div>
+<h2 style="margin-top:14px">邊界層高度與地面熱通量（時間序列）</h2>
+<canvas id="cv2" width="960" height="280" aria-label="時間序列"></canvas>
+<p class="note">擴散項以隱式（implicit）三對角求解、TKE 耗散半隱式處理，屬剛性耦合的穩定求解；對流非局地混合以增強渦流擴散近似（教學簡化，示意）。邊界層高度以整體 Richardson 數診斷。</p>
+</section>
+<aside>
+<section class="card">
+<h2>控制</h2>
+<label>最大感熱通量 H<sub>max</sub>（W m⁻²）<b id="vH"></b></label><input id="inH" type="range" min="0" max="450" step="10" value="320">
+<label>地轉風 U<sub>g</sub>（m s⁻¹）<b id="vUg"></b></label><input id="inUg" type="range" min="0" max="20" step="0.5" value="8">
+<label>自由大氣逆溫梯度 Γ（K km⁻¹）<b id="vGam"></b></label><input id="inGam" type="range" min="2" max="12" step="0.5" value="6">
+<label>粗糙度 z<sub>0</sub>（m）<b id="vZ0"></b></label><input id="inZ0" type="range" min="-2" max="0" step="0.1" value="-1">
+<label>起始時刻（重設後生效）<b id="vStart"></b></label><input id="inStart" type="range" min="0" max="23" step="1" value="6">
+<label>速度（每幀模擬分鐘）<b id="vSpeed"></b></label><input id="inSpeed" type="range" min="1" max="30" step="1" value="4">
+</section>
+<section class="card" style="margin-top:14px">
+<h2>診斷量</h2>
+<div class="stats">
+<div class="stat"><div class="k">邊界層高度 h</div><div class="v" id="sBLH">—</div></div>
+<div class="stat"><div class="k">感熱通量 H</div><div class="v" id="sH">—</div></div>
+<div class="stat"><div class="k">摩擦速度 u*</div><div class="v" id="sUs">—</div></div>
+<div class="stat"><div class="k">對流速度尺度 w*</div><div class="v" id="sWs">—</div></div>
+<div class="stat"><div class="k">近地面 θ（25 m）</div><div class="v" id="sTh0">—</div></div>
+<div class="stat"><div class="k">逆溫強度 θ₂₀₀−θ₂₅</div><div class="v" id="sInv">—</div></div>
+<div class="stat"><div class="k">最大 TKE e</div><div class="v" id="sE">—</div></div>
+<div class="stat"><div class="k">低層風速最大值</div><div class="v" id="sJet">—</div></div>
+</div>
+<p class="note" id="verdict"></p>
+</section>
+<section class="card" style="margin-top:14px">
+<h2>TKE 閉合方程</h2>
+<div class="eq">∂e/∂t = ∂<sub>z</sub>(K<sub>e</sub>∂<sub>z</sub>e) + K<sub>m</sub>S² − (g/θ)K<sub>h</sub>∂θ/∂z − C<sub>ε</sub>e<sup>3/2</sup>/l<br>K<sub>m</sub> = C<sub>m</sub>l√e，&nbsp;l = κz/(1+κz/λ)<br>∂θ/∂t = ∂<sub>z</sub>(K<sub>h</sub>∂<sub>z</sub>θ)，地面通量邊界條件</div>
+<p class="note">三項產生／耗散分別為切變產生、浮力產生（不穩定時為正）與耗散。穩定分層以梯度 Richardson 數抑制 K，夜間湍流因此塌陷、地表脫鉤。教學模型，參數為示意典型值。</p>
+</section>
+</aside>
+</div>
+<footer>免責聲明：本網站為非營利教育用途之教學模型，剖面與通量為理想化示意，不代表任何地點之真實觀測，亦不構成天氣預報。Educational, non-commercial; schematic teaching model only.</footer>
+<script>
+(function(){
+'use strict';
+var NZ=40,DZ=50,ZTOP=NZ*DZ,KAPPA=0.4,GRAV=9.81,THETA0=300;
+var RHO=1.2,CP=1004,LV=2.5e6,FCOR=1e-4,CM=0.2,CEPS=0.08,LAMBDA=120,EMIN=1e-4;
+function zAt(i){return (i+0.5)*DZ;}
+function mixingLength(z,lambda){lambda=lambda||LAMBDA;return KAPPA*z/(1+KAPPA*z/lambda);}
+function eddyK(l,e){return CM*l*Math.sqrt(Math.max(e,0));}
+function dissipation(e,l){return CEPS*Math.pow(Math.max(e,0),1.5)/Math.max(l,1);}
+function surfaceHeatFlux(hour,Hmax){
+  var h=((hour%24)+24)%24;
+  if(h>=6&&h<18)return Hmax*Math.sin(Math.PI*(h-6)/12);
+  var hn=h<6?h+24:h; // 18..30
+  return -0.16*Hmax*Math.sin(Math.PI*(hn-18)/12);
+}
+function solveTridiagonal(a,b,c,d){
+  var n=b.length,cp=new Float64Array(n),dp=new Float64Array(n),x=new Float64Array(n),i;
+  cp[0]=c[0]/b[0];dp[0]=d[0]/b[0];
+  for(i=1;i<n;i++){var den=b[i]-a[i]*cp[i-1];
+    cp[i]=i<n-1?c[i]/den:0;dp[i]=(d[i]-a[i]*dp[i-1])/den;}
+  x[n-1]=dp[n-1];
+  for(i=n-2;i>=0;i--)x[i]=dp[i]-cp[i]*x[i+1];
+  return x;
+}
+/* implicit vertical diffusion, Kint[i] = K at interface between i and i+1 */
+function diffuseImplicit(field,Kint,dt,source){
+  var a=new Float64Array(NZ),b=new Float64Array(NZ),c=new Float64Array(NZ),d=new Float64Array(NZ);
+  for(var i=0;i<NZ;i++){
+    var rLo=i>0?Kint[i-1]*dt/(DZ*DZ):0;
+    var rHi=i<NZ-1?Kint[i]*dt/(DZ*DZ):0;
+    a[i]=-rLo;b[i]=1+rLo+rHi;c[i]=-rHi;
+    d[i]=field[i]+(source?source[i]*dt:0);}
+  return solveTridiagonal(a,b,c,d);
+}
+function createState(opts){
+  opts=opts||{};
+  var st={theta:new Float64Array(NZ),q:new Float64Array(NZ),
+    u:new Float64Array(NZ),v:new Float64Array(NZ),e:new Float64Array(NZ),
+    Hmax:opts.Hmax!=null?opts.Hmax:320,ug:opts.ug!=null?opts.ug:8,vg:0,
+    gamma:(opts.gammaKm!=null?opts.gammaKm:6)/1000,
+    z0:opts.z0!=null?opts.z0:0.1,startHour:opts.startHour!=null?opts.startHour:6,
+    time:0,history:[],lastHist:-1e9,blh:400,ustar:0.3,wstar:0};
+  reset(st);return st;
+}
+function reset(st){
+  for(var i=0;i<NZ;i++){var z=zAt(i);
+    st.theta[i]=THETA0+st.gamma*Math.max(0,z-400);
+    st.q[i]=0.010*Math.exp(-z/1200)+0.002;
+    st.u[i]=st.ug*(1-Math.exp(-z/250));
+    st.v[i]=0;
+    st.e[i]=0.4*Math.exp(-z/400)+0.02;}
+  st.time=0;st.history=[];st.lastHist=-1e9;st.blh=diagnoseBLH(st);
+  return st;
+}
+function hourOf(st){return st.startHour+st.time/3600;}
+function diagnoseBLH(st){
+  var thS=st.theta[0],uS=st.u[0],vS=st.v[0];
+  for(var i=1;i<NZ;i++){var z=zAt(i);
+    var du=st.u[i]-uS,dv=st.v[i]-vS;
+    var rib=(GRAV/THETA0)*(st.theta[i]-thS)*z/(du*du+dv*dv+0.5);
+    if(rib>0.25)return z;}
+  return ZTOP;
+}
+function step(st,dt){
+  st=st||S;dt=dt||30;
+  var nSub=Math.max(1,Math.ceil(dt/30)),h=dt/nSub;
+  for(var s=0;s<nSub;s++)stepOnce(st,h);
+  return st;
+}
+function stepOnce(st,dt){
+  var hour=hourOf(st),H=surfaceHeatFlux(hour,st.Hmax);
+  var Fth=H/(RHO*CP); // K m/s upward
+  var LE=0.35*Math.max(H,0),Fq=LE/(RHO*LV); // kg/kg m/s
+  var cd=Math.pow(KAPPA/Math.log(zAt(0)/st.z0),2);
+  var spd0=Math.max(0.5,Math.hypot(st.u[0],st.v[0]));
+  st.ustar=Math.sqrt(cd)*spd0;
+  st.blh=diagnoseBLH(st);
+  st.wstar=Fth>0?Math.cbrt((GRAV/THETA0)*Fth*Math.min(Math.max(st.blh,200),1200)):0;
+  var Km=new Float64Array(NZ),Kh=new Float64Array(NZ),Ke=new Float64Array(NZ),i;
+  for(i=0;i<NZ;i++){var z=zAt(i),l=mixingLength(z);
+    var k=eddyK(l,st.e[i])+0.05;
+    // gradient Richardson stability suppression
+    var ip=Math.min(NZ-1,i+1),im=Math.max(0,i-1);
+    var dth=(st.theta[ip]-st.theta[im])/((ip-im)*DZ);
+    var du=(st.u[ip]-st.u[im])/((ip-im)*DZ),dv=(st.v[ip]-st.v[im])/((ip-im)*DZ);
+    var S2=du*du+dv*dv+1e-8;
+    var Ri=(GRAV/THETA0)*dth/S2;
+    var f=Ri>0?1/(1+5*Ri):1+Math.min(3,-8*Ri);
+    Km[i]=k*Math.min(f,2);
+    Kh[i]=k/0.85*f;
+    // convective nonlocal enhancement (teaching simplification, schematic)
+    if(st.wstar>0){
+      var kconv=0.02*st.wstar*Math.min(Math.max(st.blh,200),1200)
+        *Math.exp(-2*Math.pow(z/Math.max(st.blh,200),2));
+      if(Ri>0)kconv/=(1+2*Ri); // inversion cap resists entrainment
+      Kh[i]+=kconv;Km[i]+=0.4*kconv;}
+    Ke[i]=1.5*k*f+0.05;}
+  function interfaces(K){var Ki=new Float64Array(NZ-1);
+    for(var j=0;j<NZ-1;j++)Ki[j]=0.5*(K[j]+K[j+1]);return Ki;}
+  // theta & q with surface flux source in lowest cell
+  var srcTh=new Float64Array(NZ);srcTh[0]=Fth/DZ;
+  for(i=0;i<NZ;i++){var z2=zAt(i);
+    if(z2>1500)srcTh[i]+=(THETA0+st.gamma*(z2-400)-st.theta[i])/21600;}
+  st.theta=diffuseImplicit(st.theta,interfaces(Kh),dt,srcTh);
+  var srcQ=new Float64Array(NZ);srcQ[0]=Fq/DZ;
+  st.q=diffuseImplicit(st.q,interfaces(Kh),dt,srcQ);
+  // wind: Coriolis (explicit) + implicit diffusion + surface drag
+  var srcU=new Float64Array(NZ),srcV=new Float64Array(NZ);
+  for(i=0;i<NZ;i++){srcU[i]=FCOR*(st.v[i]-st.vg);srcV[i]=-FCOR*(st.u[i]-st.ug);}
+  var dragRate=cd*spd0/DZ;
+  srcU[0]-=dragRate*st.u[0];srcV[0]-=dragRate*st.v[0];
+  st.u=diffuseImplicit(st.u,interfaces(Km),dt,srcU);
+  st.v=diffuseImplicit(st.v,interfaces(Km),dt,srcV);
+  // TKE: production explicit, dissipation semi-implicit, diffusion implicit
+  var srcE=new Float64Array(NZ);
+  for(i=0;i<NZ;i++){
+    var ip2=Math.min(NZ-1,i+1),im2=Math.max(0,i-1);
+    var dth2=(st.theta[ip2]-st.theta[im2])/((ip2-im2)*DZ);
+    var du2=(st.u[ip2]-st.u[im2])/((ip2-im2)*DZ),dv2=(st.v[ip2]-st.v[im2])/((ip2-im2)*DZ);
+    var shear=Km[i]*(du2*du2+dv2*dv2);
+    var buoy=-(GRAV/THETA0)*Kh[i]*dth2; // (g/theta)*w'theta', w'theta'=-Kh dtheta/dz
+    srcE[i]=shear+buoy;}
+  var eTarget=3.75*st.ustar*st.ustar+0.3*st.wstar*st.wstar;
+  srcE[0]+=(eTarget-st.e[0])/240;
+  st.e=diffuseImplicit(st.e,interfaces(Ke),dt,srcE);
+  for(i=0;i<NZ;i++){var l2=mixingLength(zAt(i));
+    var dissRate=CEPS*Math.sqrt(Math.max(st.e[i],0))/Math.max(l2,1);
+    st.e[i]=Math.max(EMIN,st.e[i]/(1+dt*dissRate));
+    st.e[i]=Math.min(st.e[i],12);
+    st.q[i]=Math.max(0.0005,st.q[i]);}
+  st.time+=dt;
+  if(st.time-st.lastHist>=600){st.lastHist=st.time;
+    st.history.push({t:st.time,hour:hourOf(st),blh:diagnoseBLH(st),
+      H:surfaceHeatFlux(hourOf(st),st.Hmax),theta0:st.theta[0]});}
+}
+function simulateHours(st,hours,dt){
+  dt=dt||30;var n=Math.round(hours*3600/dt);
+  for(var i=0;i<n;i++)step(st,dt);
+  return st;
+}
+function diagnostics(st){
+  st=st||S;var blh=diagnoseBLH(st),maxE=0,jet=0,jetZ=0,i;
+  for(i=0;i<NZ;i++){maxE=Math.max(maxE,st.e[i]);
+    var sp=Math.hypot(st.u[i],st.v[i]);
+    if(zAt(i)<1200&&sp>jet){jet=sp;jetZ=zAt(i);}}
+  var i200=Math.round(200/DZ)-1;
+  return {hour:hourOf(st),blh:blh,H:surfaceHeatFlux(hourOf(st),st.Hmax),
+    ustar:st.ustar,wstar:st.wstar,thetaSurf:st.theta[0],
+    inversion:st.theta[i200]-st.theta[0],maxE:maxE,
+    jetSpeed:jet,jetHeight:jetZ,
+    surfWind:Math.hypot(st.u[0],st.v[0]),
+    theta1000:st.theta[Math.round(1000/DZ)-1]};
+}
+var S=createState();
+var PRESETS={summer:{Hmax:320,ug:8,gammaKm:6,z0:0.1,startHour:6},
+  night:{Hmax:320,ug:8,gammaKm:6,z0:0.1,startHour:18},
+  cloudy:{Hmax:90,ug:6,gammaKm:5,z0:0.1,startHour:6},
+  windy:{Hmax:220,ug:16,gammaKm:6,z0:0.3,startHour:6}};
+function preset(name){
+  var p=PRESETS[name];if(!p)return S;
+  S.Hmax=p.Hmax;S.ug=p.ug;S.gamma=p.gammaKm/1000;S.z0=p.z0;S.startHour=p.startHour;
+  reset(S);return S;
+}
+/* ---------- UI ---------- */
+function $(id){return document.getElementById(id);}
+var cv=$('cv'),cv2=$('cv2'),ctx=null,ctx2=null;
+try{ctx=cv.getContext('2d');}catch(e){ctx=null;}
+try{ctx2=cv2.getContext('2d');}catch(e){ctx2=null;}
+var running=true,speedMin=4;
+function fmtClock(hour){
+  var h=((hour%24)+24)%24,hh=Math.floor(h),mm=Math.floor((h-hh)*60);
+  return (hh<10?'0':'')+hh+':'+(mm<10?'0':'')+mm;
+}
+function drawProfile(c,field,xmin,xmax,color,label,unit){
+  var W=cv.width,H=cv.height,panels=3,pw=W/panels;
+  var x0=c*pw+52,x1=(c+1)*pw-16,y0=26,y1=H-36;
+  ctx.strokeStyle='rgba(157,176,212,0.35)';ctx.lineWidth=1;
+  ctx.strokeRect(x0,y0,x1-x0,y1-y0);
+  ctx.fillStyle='#9db0d4';ctx.font='12px system-ui';
+  for(var gz=0;gz<=2000;gz+=500){var gy=y1-gz/ZTOP*(y1-y0);
+    ctx.beginPath();ctx.moveTo(x0,gy);ctx.lineTo(x1,gy);
+    ctx.strokeStyle='rgba(157,176,212,0.14)';ctx.stroke();
+    if(c===0)ctx.fillText(gz+'m',x0-40,gy+4);}
+  ctx.fillStyle='#e8eefc';ctx.font='bold 13px system-ui';
+  ctx.fillText(label+' ('+unit+')',x0,16);
+  ctx.fillStyle='#9db0d4';ctx.font='11px system-ui';
+  ctx.fillText(xmin.toFixed(1),x0,H-16);ctx.fillText(xmax.toFixed(1),x1-28,H-16);
+  var blh=diagnoseBLH(S),by=y1-blh/ZTOP*(y1-y0);
+  ctx.strokeStyle='rgba(255,179,71,0.8)';ctx.setLineDash([5,4]);
+  ctx.beginPath();ctx.moveTo(x0,by);ctx.lineTo(x1,by);ctx.stroke();ctx.setLineDash([]);
+  if(c===0){ctx.fillStyle='#ffb347';ctx.fillText('h='+Math.round(blh)+'m',x0+4,by-5);}
+  ctx.strokeStyle=color;ctx.lineWidth=2.4;ctx.beginPath();
+  for(var i=0;i<NZ;i++){
+    var fx=x0+(field[i]-xmin)/(xmax-xmin)*(x1-x0);
+    fx=Math.max(x0,Math.min(x1,fx));
+    var fy=y1-zAt(i)/ZTOP*(y1-y0);
+    if(i===0)ctx.moveTo(fx,fy);else ctx.lineTo(fx,fy);}
+  ctx.stroke();
+}
+function draw(){
+  if(!ctx)return;
+  ctx.clearRect(0,0,cv.width,cv.height);
+  var thMin=Math.floor(Math.min.apply(null,Array.from(S.theta))-0.5);
+  var thMax=Math.ceil(Math.max.apply(null,Array.from(S.theta))+0.5);
+  drawProfile(0,S.theta,thMin,thMax,'#ffb347','位溫 θ','K');
+  var spd=new Float64Array(NZ),i;
+  for(i=0;i<NZ;i++)spd[i]=Math.hypot(S.u[i],S.v[i]);
+  drawProfile(1,spd,0,Math.max(12,S.ug*1.4),'#4fc3f7','風速','m/s');
+  drawProfile(2,S.e,0,Math.max(0.6,Math.max.apply(null,Array.from(S.e))*1.15),'#7be0a3','TKE e','m²/s²');
+}
+function drawSeries(){
+  if(!ctx2)return;var W=cv2.width,H=cv2.height;
+  ctx2.clearRect(0,0,W,H);
+  var x0=52,x1=W-16,y0=20,y1=H-34;
+  ctx2.strokeStyle='rgba(157,176,212,0.35)';ctx2.strokeRect(x0,y0,x1-x0,y1-y0);
+  ctx2.fillStyle='#9db0d4';ctx2.font='12px system-ui';
+  ctx2.fillText('h (m)',x0,14);ctx2.fillText('2000',x0-38,y0+4);ctx2.fillText('0',x0-16,y1);
+  var hist=S.history;if(hist.length<2){
+    ctx2.fillText('（模擬進行後顯示，示意）',x0+20,(y0+y1)/2);return;}
+  var tMax=Math.max(hist[hist.length-1].t,3600);
+  function px(t){return x0+t/tMax*(x1-x0);}
+  // H bars
+  for(var i=0;i<hist.length;i++){
+    var hx=px(hist[i].t),hy=y1-Math.abs(hist[i].H)/450*(y1-y0)*0.5;
+    ctx2.fillStyle=hist[i].H>=0?'rgba(255,179,71,0.35)':'rgba(79,195,247,0.45)';
+    ctx2.fillRect(hx,hy,3,y1-hy);}
+  ctx2.strokeStyle='#ffb347';ctx2.lineWidth=2.4;ctx2.beginPath();
+  for(i=0;i<hist.length;i++){
+    var x=px(hist[i].t),y=y1-hist[i].blh/ZTOP*(y1-y0);
+    if(i===0)ctx2.moveTo(x,y);else ctx2.lineTo(x,y);}
+  ctx2.stroke();
+  ctx2.fillStyle='#9db0d4';
+  ctx2.fillText('橘線：邊界層高度 · 柱：|H|（橘正藍負）',x0+70,14);
+  ctx2.fillText((tMax/3600).toFixed(0)+' 小時',x1-50,H-12);
+}
+function refresh(){
+  var d=diagnostics(S);
+  $('clock').textContent=fmtClock(d.hour);
+  $('dayNote').textContent='第 '+(Math.floor(d.hour/24)+1)+' 天 · 已模擬 '+(S.time/3600).toFixed(1)+' 小時';
+  $('fluxNote').textContent=d.H>20?'☀ 地面加熱中，熱泡上升、邊界層生長'
+    :(d.H<-5?'🌙 地面冷卻中，逆溫發展、湍流衰減':'晨昏轉換期，通量接近零');
+  $('sBLH').textContent=Math.round(d.blh)+' m';
+  $('sH').textContent=d.H.toFixed(0)+' W/m²';
+  $('sUs').textContent=d.ustar.toFixed(2)+' m/s';
+  $('sWs').textContent=d.wstar.toFixed(2)+' m/s';
+  $('sTh0').textContent=d.thetaSurf.toFixed(1)+' K';
+  $('sInv').textContent=(d.inversion>=0?'+':'')+d.inversion.toFixed(2)+' K';
+  $('sE').textContent=d.maxE.toFixed(2)+' m²/s²';
+  $('sJet').textContent=d.jetSpeed.toFixed(1)+' m/s @'+Math.round(d.jetHeight)+'m';
+  $('verdict').textContent=d.H>20?'對流邊界層：混合層 θ 近乎均勻，頂部捲入（entrainment）使 h 上升。'
+    :(d.H<-5?'穩定邊界層：地表脫鉤，近地面風減弱、上方低層噴流發展，TKE 塌陷。'
+    :'中性／轉換狀態：機械切變為主要湍流來源。');
+  $('vH').textContent=S.Hmax;$('vUg').textContent=S.ug.toFixed(1);
+  $('vGam').textContent=(S.gamma*1000).toFixed(1);$('vZ0').textContent=S.z0.toFixed(2);
+  $('vStart').textContent=fmtClock(S.startHour);$('vSpeed').textContent=speedMin;
+}
+function syncSliders(){
+  $('inH').value=S.Hmax;$('inUg').value=S.ug;$('inGam').value=S.gamma*1000;
+  $('inZ0').value=Math.log10(S.z0);$('inStart').value=S.startHour;}
+function bind(id,fn){$(id).addEventListener('input',function(e){fn(parseFloat(e.target.value));draw();drawSeries();refresh();});}
+bind('inH',function(v){S.Hmax=v;});bind('inUg',function(v){S.ug=v;});
+bind('inGam',function(v){S.gamma=v/1000;});
+bind('inZ0',function(v){S.z0=Math.pow(10,v);});
+bind('inStart',function(v){S.startHour=v;});
+bind('inSpeed',function(v){speedMin=v;});
+$('btnRun').addEventListener('click',function(){running=!running;this.textContent=running?'⏸ 暫停':'▶ 運行';});
+$('btnHour').addEventListener('click',function(){simulateHours(S,1);draw();drawSeries();refresh();});
+$('btnDay').addEventListener('click',function(){simulateHours(S,24);draw();drawSeries();refresh();});
+$('btnReset').addEventListener('click',function(){reset(S);draw();drawSeries();refresh();});
+Array.prototype.forEach.call(document.querySelectorAll('#presets button'),function(b){
+  b.addEventListener('click',function(){preset(b.getAttribute('data-preset'));syncSliders();draw();drawSeries();refresh();});});
+draw();drawSeries();refresh();
+if(ctx&&typeof requestAnimationFrame==='function'){
+  (function loop(){requestAnimationFrame(loop);if(!running)return;
+    step(S,speedMin*60);draw();drawSeries();refresh();})();
+}
+window.__app={NZ:NZ,DZ:DZ,ZTOP:ZTOP,
+  get state(){return S;},createState:createState,reset:reset,step:step,
+  simulateHours:simulateHours,diagnostics:diagnostics,diagnoseBLH:diagnoseBLH,
+  mixingLength:mixingLength,eddyK:eddyK,dissipation:dissipation,
+  surfaceHeatFlux:surfaceHeatFlux,solveTridiagonal:solveTridiagonal,
+  diffuseImplicit:diffuseImplicit,preset:preset,PRESETS:PRESETS,zAt:zAt};
+})();
+</script>
+</body>
+</html>
